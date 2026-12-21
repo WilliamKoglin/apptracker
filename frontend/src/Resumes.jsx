@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react'
+import { animateNavigation } from './motion'
 
 const emptyProject = () => ({ name: '', start: '', end: '', techstack: '', bullets: [], latex_bullets: false })
 
 export default function Resumes({ api, versions, refresh }) {
   const [tab, setTab] = useState('versions')
+  const [direction, setDirection] = useState(null)
   const [projects, setProjects] = useState([])
   const [editing, setEditing] = useState(null)
   const [selected, setSelected] = useState([])
@@ -18,7 +20,17 @@ export default function Resumes({ api, versions, refresh }) {
   async function loadProjects() { setProjects(await api('/projects')) }
   useEffect(() => { loadProjects().catch(e => setError(e.message)) }, [])
   function clearMessages() { setError(''); setMessage('') }
-  function changeTab(next) { setTab(next); clearMessages() }
+  function changeTab(next) {
+    if (next === tab) return
+    const order = ['versions', 'projects', 'builder']
+    const dir = order.indexOf(next) > order.indexOf(tab) ? 'forward' : 'backward'
+    animateNavigation('vertical', dir, () => {
+      setDirection(document.startViewTransition ? null : dir)
+      setTab(next)
+      clearMessages()
+      window.scrollTo(0, 0)
+    })
+  }
   function projectField(key, value) { setEditing(p => ({ ...p, [key]: value })) }
   function invalidate() { setOutput('') }
 
@@ -102,6 +114,7 @@ export default function Resumes({ api, versions, refresh }) {
       <p>Store named versions and assemble project sections for Jake’s template.</p></div></div>
     <div className="subnav">{[['versions', 'Versions'], ['projects', 'Project library'], ['builder', 'LaTeX builder']].map(([key, label]) =>
       <button key={key} className={tab === key ? 'active' : ''} onClick={() => changeTab(key)}>{label}</button>)}</div>
+    <div key={tab} className="resume-screen" data-direction={direction}>
     {error && <div className="error" role="alert">{error}</div>}
     {message && <div className="notice" role="status">{message}</div>}
     {tab === 'versions' && <>
@@ -164,5 +177,6 @@ export default function Resumes({ api, versions, refresh }) {
         </form>
       </>}
     </section>}
+    </div>
   </section>
 }
