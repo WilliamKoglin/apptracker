@@ -9,5 +9,6 @@ __pycache__/
 resumes/
 node_modules/
 dist/
+.vite/
 .DS_Store
 .pytest_cache/

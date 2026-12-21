@@ -1,21 +1,34 @@
-from datetime import date, datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from io import BytesIO
 from pathlib import Path
 import sqlite3
+import json
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.utils.datetime import from_excel
 from zipfile import BadZipFile
 from pydantic import BaseModel, Field
+from backend.stats import RESPONSE_STATUSES, calculate_activity, calculate_stats
+from backend.latex import project_section
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "tracker.db"
-app = FastAPI(title="Internship Tracker")
+@asynccontextmanager
+async def lifespan(app):
+    initialize()
+    with connect() as db:
+        mark_ghosted_on_startup(db, date.today())
+    yield
+
+
+app = FastAPI(title="Internship Tracker", lifespan=lifespan)
 
 
 class Status(str, Enum):
@@ -63,9 +76,23 @@ def initialize():
         """)
         if "source" not in {row["name"] for row in db.execute("PRAGMA table_info(applications)")}:
             db.execute("ALTER TABLE applications ADD COLUMN source TEXT NOT NULL DEFAULT ''")
-
-
-initialize()
+        version_columns = {row["name"] for row in db.execute("PRAGMA table_info(resume_versions)")}
+        for name in ("kind", "latex", "file_path", "original_filename", "created_at"):
+            if name not in version_columns:
+                db.execute(f"ALTER TABLE resume_versions ADD COLUMN {name} TEXT")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                start TEXT NOT NULL,
+                end TEXT NOT NULL,
+                techstack TEXT NOT NULL,
+                bullets TEXT NOT NULL,
+                latex_bullets INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        if "latex_bullets" not in {row["name"] for row in db.execute("PRAGMA table_info(projects)")}:
+            db.execute("ALTER TABLE projects ADD COLUMN latex_bullets INTEGER NOT NULL DEFAULT 0")
 
 
 class ApplicationInput(BaseModel):
@@ -91,6 +118,19 @@ def change_status(db, application_id: int, status: Status, source: str):
         "INSERT INTO status_events (application_id, status, changed_at, source) VALUES (?, ?, ?, ?)",
         (application_id, status.value, datetime.now(timezone.utc).isoformat(), source),
     )
+
+
+def mark_ghosted_on_startup(db, today: date):
+    """Mark unanswered Applied entries after 30 days, once per server startup."""
+    cutoff = (today - timedelta(days=30)).isoformat()
+    candidates = db.execute(
+        "SELECT id FROM applications WHERE status = ? AND date_applied <= ?",
+        (Status.applied.value, cutoff),
+    ).fetchall()
+    for candidate in candidates:
+        history = db.execute("SELECT status FROM status_events WHERE application_id = ?", (candidate["id"],))
+        if not any(event["status"] in RESPONSE_STATUSES for event in history):
+            change_status(db, candidate["id"], Status.ghosted, "startup")
 
 
 def check_version(db, version_id):
@@ -119,6 +159,12 @@ def list_applications():
     with connect() as db:
         ids = db.execute("SELECT id FROM applications ORDER BY date_applied DESC, id DESC").fetchall()
         return [get_application(db, row["id"]) for row in ids]
+
+
+@app.get("/api/stats")
+def stats():
+    applications = list_applications()
+    return {**calculate_stats(applications, list_versions()), **calculate_activity(applications)}
 
 
 @app.post("/api/applications", status_code=201)
@@ -164,7 +210,9 @@ def delete_application(application_id: int):
 @app.get("/api/resume-versions")
 def list_versions():
     with connect() as db:
-        return [dict(row) for row in db.execute("SELECT * FROM resume_versions ORDER BY name")]
+        return [dict(row) for row in db.execute("""
+            SELECT id, name, kind, original_filename, created_at FROM resume_versions ORDER BY name
+        """)]
 
 
 @app.post("/api/resume-versions", status_code=201)
@@ -276,3 +324,145 @@ async def import_spreadsheet(request: Request):
             """, (company, role, applied, status.value, source, link, version_id))
             change_status(db, cursor.lastrowid, status, "spreadsheet")
     return {"imported": len(prepared)}
+
+
+class ProjectInput(BaseModel):
+    name: str = Field(min_length=1)
+    start: str = Field(min_length=1)
+    end: str = ""
+    techstack: str = ""
+    bullets: list[str] = Field(default_factory=list)
+    latex_bullets: bool = False
+
+
+class ProjectSelection(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
+class LatexVersion(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    latex: str = Field(min_length=1)
+
+
+def project_row(row):
+    result = dict(row)
+    result["bullets"] = json.loads(result["bullets"])
+    return result
+
+
+def project_values(data):
+    if not data.name.strip() or not data.start.strip():
+        raise HTTPException(422, "Project name and start are required")
+    return (data.name.strip(), data.start.strip(), data.end.strip(), data.techstack.strip(),
+            json.dumps([bullet.strip() for bullet in data.bullets if bullet.strip()]), int(data.latex_bullets))
+
+
+@app.get("/api/projects")
+def list_projects():
+    with connect() as db:
+        return [project_row(row) for row in db.execute("SELECT * FROM projects ORDER BY id")]
+
+
+@app.post("/api/projects", status_code=201)
+def create_project(data: ProjectInput):
+    with connect() as db:
+        cursor = db.execute("INSERT INTO projects (name, start, end, techstack, bullets, latex_bullets) VALUES (?, ?, ?, ?, ?, ?)",
+                            project_values(data))
+        return project_row(db.execute("SELECT * FROM projects WHERE id = ?", (cursor.lastrowid,)).fetchone())
+
+
+@app.put("/api/projects/{project_id}")
+def update_project(project_id: int, data: ProjectInput):
+    with connect() as db:
+        cursor = db.execute("UPDATE projects SET name = ?, start = ?, end = ?, techstack = ?, bullets = ?, latex_bullets = ? WHERE id = ?",
+                            (*project_values(data), project_id))
+        if not cursor.rowcount:
+            raise HTTPException(404, "Project not found")
+        return project_row(db.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone())
+
+
+@app.delete("/api/projects/{project_id}", status_code=204)
+def delete_project(project_id: int):
+    with connect() as db:
+        if not db.execute("DELETE FROM projects WHERE id = ?", (project_id,)).rowcount:
+            raise HTTPException(404, "Project not found")
+
+
+@app.post("/api/projects/latex")
+def generate_projects(data: ProjectSelection):
+    if len(set(data.ids)) != len(data.ids):
+        raise HTTPException(422, "Select each project once")
+    with connect() as db:
+        projects = []
+        for project_id in data.ids:
+            row = db.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Project not found")
+            projects.append(project_row(row))
+        return {"latex": project_section(projects)}
+
+
+def save_resume_version(name, kind, latex=None, file_path=None, original_filename=None):
+    name = name.strip()
+    if not name or len(name) > 120:
+        raise HTTPException(422, "A version name of up to 120 characters is required")
+    created = datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        existing = db.execute("SELECT id, kind FROM resume_versions WHERE name = ?", (name,)).fetchone()
+        if existing:
+            if existing["kind"]:
+                raise HTTPException(409, "A saved version already uses that name")
+            version_id = existing["id"]
+            db.execute("""UPDATE resume_versions SET kind = ?, latex = ?, file_path = ?,
+                          original_filename = ?, created_at = ? WHERE id = ?""",
+                       (kind, latex, file_path, original_filename, created, version_id))
+        else:
+            cursor = db.execute("""INSERT INTO resume_versions
+                (name, kind, latex, file_path, original_filename, created_at) VALUES (?, ?, ?, ?, ?, ?)""",
+                                (name, kind, latex, file_path, original_filename, created))
+            version_id = cursor.lastrowid
+        return {"id": version_id, "name": name, "kind": kind, "created_at": created,
+                "original_filename": original_filename}
+
+
+@app.post("/api/resumes", status_code=201)
+def save_latex_version(data: LatexVersion):
+    if not data.latex.strip():
+        raise HTTPException(422, "LaTeX content is required")
+    return save_resume_version(data.name, "latex", latex=data.latex)
+
+
+@app.post("/api/resumes/upload", status_code=201)
+async def upload_resume(request: Request, name: str, filename: str):
+    extension = Path(filename).suffix.lower()
+    if extension not in {".pdf", ".tex"}:
+        raise HTTPException(422, "Choose a PDF or .tex file")
+    content = await request.body()
+    if not content or len(content) > 10 * 1024 * 1024:
+        raise HTTPException(422, "File must be nonempty and at most 10 MB")
+    if extension == ".pdf" and not content.startswith(b"%PDF-"):
+        raise HTTPException(422, "The selected file is not a PDF")
+    directory = ROOT / "resumes"
+    directory.mkdir(exist_ok=True)
+    path = directory / (uuid4().hex + extension)
+    path.write_bytes(content)
+    try:
+        return save_resume_version(name, "file", file_path=path.name, original_filename=Path(filename).name)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
+@app.get("/api/resumes/{version_id}/content")
+def download_resume(version_id: int):
+    with connect() as db:
+        row = db.execute("SELECT * FROM resume_versions WHERE id = ?", (version_id,)).fetchone()
+        if not row or not row["kind"]:
+            raise HTTPException(404, "This version has no saved content")
+        if row["kind"] == "latex":
+            return PlainTextResponse(row["latex"], media_type="application/x-tex",
+                                     headers={"Content-Disposition": 'attachment; filename="resume.tex"'})
+        path = ROOT / "resumes" / row["file_path"]
+        if not path.exists():
+            raise HTTPException(404, "Saved file is missing")
+        return FileResponse(path, filename=row["original_filename"])
