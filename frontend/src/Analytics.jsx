@@ -1,11 +1,11 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 
 const dayMs = 86400000
 const dateKey = d => d.toISOString().slice(0, 10)
 const utcDate = (year, month, day) => new Date(Date.UTC(year, month, day))
 const displayDay = value => new Date(value + 'T12:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 const series = [
-  { key: 'applications', label: 'Applications', color: '#ef7979' },
+  { key: 'applications', label: 'Applications', color: 'var(--accent-text)' },
   { key: 'oa', label: 'OA', color: '#c29aff' },
   { key: 'interview', label: 'Interviews', color: '#79b9ff' },
   { key: 'offer', label: 'Offers', color: '#e8bd58' },
@@ -16,7 +16,7 @@ function cellColor(count) {
   if (!count) return 'transparent'
   if (count >= 20) return '#d6a82b'
   if (count >= 11) return '#bcc2cb'
-  return `rgba(169, 37, 37, ${0.4 + (count - 1) * 0.6 / 9})`
+  return `color-mix(in srgb, var(--accent) ${(0.4 + (count - 1) * 0.6 / 9) * 100}%, transparent)`
 }
 
 function Calendar({ stats }) {
@@ -32,7 +32,7 @@ function Calendar({ stats }) {
     const date = utcDate(year, m, 1)
     return { label: date.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' }), week: Math.floor((first.getUTCDay() + (date - first) / dayMs) / 7) + 1 }
   })
-  return <section className="panel analytics-panel">
+  return <section className="panel analytics-panel calendar-panel">
     <div className="analytics-head"><div><h2>Application calendar</h2><p className="muted">Daily submissions and consecutive application days.</p></div>
       <select className="yearselect" aria-label="Calendar year" value={year} onChange={e => setChosenYear(Number(e.target.value))}>{years.map(y => <option key={y}>{y}</option>)}</select></div>
     <div className="streaks"><div><span>Current streak</span><strong>{stats.current_streak} days</strong></div>
@@ -55,32 +55,69 @@ function Calendar({ stats }) {
   </section>
 }
 
-function Timeline({ timeline }) {
+function Timeline({ timeline, today }) {
   const [selected, setSelected] = useState(null)
-  if (!timeline.length) return <section className="panel analytics-panel"><h2>Application timeline</h2><p className="muted">No activity yet.</p></section>
+  const [draft, setDraft] = useState(null)
+  const [visualTime, setVisualTime] = useState(null)
+  const visualRef = useRef(null)
+  const start = Date.parse(timeline[0]?.date ?? today)
+  const end = Math.max(Date.parse(timeline[timeline.length - 1]?.date ?? today), Date.parse(today))
+  const clamp = time => Math.max(start, Math.min(end, time))
+  const activeTime = clamp(selected ? Date.parse(selected) : end)
+  useEffect(() => {
+    if (!timeline.length) return
+    const from = visualRef.current ?? activeTime
+    if (from === activeTime || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      visualRef.current = activeTime
+      setVisualTime(activeTime)
+      return
+    }
+    let frame
+    const started = performance.now()
+    function animate(now) {
+      const progress = Math.min(1, (now - started) / 110)
+      const eased = 1 - Math.pow(1 - progress, 3)
+      const time = from + (activeTime - from) * eased
+      visualRef.current = time
+      setVisualTime(time)
+      if (progress < 1) frame = requestAnimationFrame(animate)
+    }
+    frame = requestAnimationFrame(animate)
+    return () => cancelAnimationFrame(frame)
+  }, [activeTime, timeline.length])
+  if (!timeline.length) return <section className="panel analytics-panel timeline-panel"><h2>Application timeline</h2><p className="muted">No activity yet.</p></section>
   const width = 900, height = 330, left = 60, right = 22, top = 20, bottom = 62
-  const start = Date.parse(timeline[0].date), end = Date.parse(timeline[timeline.length - 1].date)
+  const iso = time => new Date(time).toISOString().slice(0, 10)
+  const activeDate = iso(activeTime)
   const max = Math.max(1, ...timeline.flatMap(row => series.map(s => row[s.key])))
   const step = Math.max(1, Math.ceil(max / 4)), ceiling = step * 4
   const x = time => start === end ? (left + width - right) / 2 : left + (time - start) / (end - start) * (width - left - right)
   const y = value => height - bottom - value / ceiling * (height - top - bottom)
-  const activeIndex = Math.min(selected ?? timeline.length - 1, timeline.length - 1)
-  const active = timeline[activeIndex]
+  const active = timeline.reduce((last, row) => Date.parse(row.date) <= activeTime ? row : last, timeline[0])
+  const cursorTime = clamp(visualTime ?? activeTime)
+  const cursorValues = timeline.reduce((last, row) => Date.parse(row.date) <= cursorTime ? row : last, timeline[0])
+  function selectDay(time) {
+    const value = iso(clamp(time))
+    setSelected(value)
+    setDraft(null)
+  }
   function pointer(e) {
     const rect = e.currentTarget.getBoundingClientRect()
     const px = (e.clientX - rect.left) / rect.width * width
-    let nearest = 0
-    for (let i = 1; i < timeline.length; i++) {
-      if (Math.abs(x(Date.parse(timeline[i].date)) - px) < Math.abs(x(Date.parse(timeline[nearest].date)) - px)) nearest = i
-    }
-    setSelected(nearest)
+    const fraction = Math.max(0, Math.min(1, (px - left) / (width - left - right)))
+    selectDay(start + Math.round((end - start) * fraction / dayMs) * dayMs)
+  }
+  function typeDate(value) {
+    setDraft(value)
+    const time = Date.parse(value)
+    if (Number.isFinite(time) && time >= start && time <= end) setSelected(value)
   }
   const ticks = Array.from({ length: start === end ? 1 : 5 }, (_, i) => start === end ? start : start + (end - start) * i / 4)
-  return <section className="panel analytics-panel">
+  return <section className="panel analytics-panel timeline-panel">
     <h2>Application timeline</h2><p className="muted">Cumulative counts by date. Milestones use their first recorded status date.</p>
     <div className="chartlegend">{series.map(s => <span key={s.key}><i style={{ background: s.color }} />{s.label}</span>)}</div>
     <svg className="linechart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Cumulative application and milestone counts over time" onPointerMove={pointer}>
-      {Array.from({ length: 5 }, (_, i) => <g key={i}><line x1={left} x2={width - right} y1={y(i * step)} y2={y(i * step)} stroke="#393939" />
+      {Array.from({ length: 5 }, (_, i) => <g key={i}><line x1={left} x2={width - right} y1={y(i * step)} y2={y(i * step)} stroke="var(--border)" />
         <text x={left - 10} y={y(i * step) + 4} textAnchor="end">{i * step}</text></g>)}
       <text x="15" y={(top + height - bottom) / 2} textAnchor="middle" transform={`rotate(-90 15 ${(top + height - bottom) / 2})`}>Count</text>
       {ticks.map((time, i) => <text key={i} x={x(time)} y={height - 33} textAnchor="middle">{new Date(time).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(end - start > 31536000000 ? { year: '2-digit' } : {}), timeZone: 'UTC' })}</text>)}
@@ -88,20 +125,28 @@ function Timeline({ timeline }) {
       {series.map(s => {
         let path = ''
         timeline.forEach((row, i) => { path += i ? ` H ${x(Date.parse(row.date))} V ${y(row[s.key])}` : `M ${x(Date.parse(row.date))} ${y(row[s.key])}` })
+        path += ` H ${x(end)}`
         return <path key={s.key} d={path} stroke={s.color} strokeWidth="3" fill="none" />
       })}
-      <line x1={x(Date.parse(active.date))} x2={x(Date.parse(active.date))} y1={top} y2={height - bottom} stroke="#aaa" strokeDasharray="4 4" />
-      {series.map(s => <circle key={s.key} cx={x(Date.parse(active.date))} cy={y(active[s.key])} r="4" fill={s.color} />)}
+      <g className="timeline-cursor" style={{ transform: `translateX(${x(cursorTime)}px)` }}>
+        <line x1="0" x2="0" y1={top} y2={height - bottom} stroke="#aaa" strokeDasharray="4 4" />
+        {series.map(s => <circle key={s.key} cx="0" cy={y(cursorValues[s.key])} r="4" fill={s.color} />)}
+      </g>
     </svg>
-    <div className="chartreadout"><strong>{displayDay(active.date)}</strong>{series.map(s => <span key={s.key}>{s.label} {active[s.key]}</span>)}</div>
-    <label className="muted chartslider">Explore dates<input type="range" min="0" max={timeline.length - 1} value={activeIndex} onChange={e => setSelected(Number(e.target.value))} /></label>
+    <div className="chartreadout"><strong>{displayDay(activeDate)}</strong>{series.map(s => <span key={s.key}>{s.label} {active[s.key]}</span>)}</div>
+    <div className="dateexplorer">
+      <label>Check a date<input type="date" min={iso(start)} max={iso(end)} value={draft ?? activeDate}
+        onChange={e => typeDate(e.target.value)} onBlur={() => setDraft(null)} /></label>
+      <button disabled={activeTime <= start} onClick={() => selectDay(activeTime - dayMs)}>Previous day</button>
+      <button disabled={activeTime >= end} onClick={() => selectDay(activeTime + dayMs)}>Next day</button>
+    </div>
     <p className="muted">Applications use the date applied. Imported milestones use the import date unless earlier history was recorded.</p>
   </section>
 }
 
 function Funnel({ overall }) {
   const stages = [['Applied', overall.total], ['OA', overall.metrics.oa.count], ['Interview', overall.metrics.interview.count], ['Offer', overall.metrics.offer.count]]
-  return <section className="panel analytics-panel"><h2>Application funnel</h2>
+  return <section className="panel analytics-panel funnel-panel"><h2>Application funnel</h2>
     <p className="muted">Recorded milestones across all applications.</p>
     <div className="funnel">{stages.map(([label, count], i) => {
       const previous = i ? stages[i - 1][1] : count
@@ -136,10 +181,10 @@ function Comparison({ groups }) {
   </section>
 }
 
-export default function Analytics({ stats }) {
-  return <div className="analytics">
+export default function Analytics({ stats, waiting = false }) {
+  return <div className={'analytics' + (waiting ? ' waiting' : '')} aria-hidden={waiting || undefined}>
     <Calendar stats={stats} />
-    <Timeline timeline={stats.timeline} />
+    <Timeline timeline={stats.timeline} today={stats.today} />
     <Funnel overall={stats.overall} />
     <Comparison groups={stats.by_version} />
   </div>

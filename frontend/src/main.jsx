@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import Resumes from './Resumes'
 import Analytics from './Analytics'
+import ThemePicker from './ThemePicker'
+import { animateNavigation } from './motion'
 import './style.css'
 
 const statuses = ['Applied', 'OA', 'Interview', 'Offer', 'Rejected', 'Withdrawn', 'Ghosted']
@@ -16,6 +18,27 @@ Use one worksheet with the first row containing these exact headers in order
 Company name, Role, Date applied, Status, Source, Link, Resume version.
 Include one application per row. Preserve the original information and URLs. Use Excel dates or YYYY-MM-DD. Allowed statuses are Applied, OA, Interview, Offer, Rejected, Withdrawn, and Ghosted. Map only clearly equivalent statuses. Leave optional Source, Link, and Resume version blank if missing. Do not invent missing information. Flag rows with missing required fields or unclear statuses for my review before exporting the final workbook. Return the .xlsx file.`
 const metricLabels = { response: 'Response', oa: 'OA', interview: 'Interview', offer: 'Offer' }
+const mainPages = ['home', 'applications', 'stats', 'resumes']
+
+function RevealRow({ children }) {
+  const row = useRef(null)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (!('IntersectionObserver' in window) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    }, { threshold: 0.1 })
+    if (row.current) observer.observe(row.current)
+    return () => observer.disconnect()
+  }, [])
+  return <tr ref={row} className={'application-row' + (visible ? ' is-visible' : '')}>{children}</tr>
+}
 
 function StatsView({ stats }) {
   if (!stats) return <p className="muted">Loading statistics…</p>
@@ -62,10 +85,27 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [view, setView] = useState('home')
+  const [direction, setDirection] = useState(null)
+  const [homeReady, setHomeReady] = useState(true)
+  const navigationId = useRef(0)
   const [stats, setStats] = useState(null)
   const [importOpen, setImportOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const fileInput = useRef(null)
+
+  function navigate(next) {
+    if (next === view) return
+    const id = ++navigationId.current
+    const dir = mainPages.indexOf(next) > mainPages.indexOf(view) ? 'forward' : 'backward'
+    animateNavigation('horizontal', dir, () => {
+      if (next === 'home') setHomeReady(false)
+      setDirection(document.startViewTransition ? null : dir)
+      setView(next)
+      window.scrollTo(0, 0)
+    }, next).then(() => {
+      if (next === 'home' && navigationId.current === id) setHomeReady(true)
+    })
+  }
 
   async function refresh() {
     const [a, v, s] = await Promise.all([api('/applications'), api('/resume-versions'), api('/stats')])
@@ -152,17 +192,18 @@ function App() {
   return <main>
     <header className="top">
       <div className="brand"><span className="mark">IT</span><span>AppTracker</span></div>
-      <nav className="nav"><button className={view === 'home' ? 'active' : ''} onClick={() => setView('home')}>Home</button>
-        <button className={view === 'applications' ? 'active' : ''} onClick={() => setView('applications')}>Applications</button>
-        <button className={view === 'stats' ? 'active' : ''} onClick={() => setView('stats')}>Statistics</button>
-        <button className={view === 'resumes' ? 'active' : ''} onClick={() => setView('resumes')}>Resumes</button></nav>
-      <span className="local"><i /> Local workspace</span>
+      <nav className="nav"><button className={view === 'home' ? 'active' : ''} onClick={() => navigate('home')}>Home</button>
+        <button className={view === 'applications' ? 'active' : ''} onClick={() => navigate('applications')}>Applications</button>
+        <button className={view === 'stats' ? 'active' : ''} onClick={() => navigate('stats')}>Statistics</button>
+        <button className={view === 'resumes' ? 'active' : ''} onClick={() => navigate('resumes')}>Resumes</button></nav>
+      <ThemePicker />
     </header>
+    <div key={view} className="main-screen" data-page={view} data-direction={direction}>
     {view === 'home' ? <>
       <div className="intro"><div><div className="eyebrow">SEARCH WORKSPACE</div><h1>Dashboard</h1>
         <p>Track your application activity and progress.</p></div></div>
       {error && <div className="error">{error}</div>}
-      {stats ? <Analytics stats={stats} /> : <p className="muted">Loading dashboard…</p>}
+      {stats ? <Analytics stats={stats} waiting={!homeReady} /> : <p className="muted">Loading dashboard…</p>}
     </> : view === 'resumes' ? <Resumes api={api} versions={versions} refresh={refresh} /> :
       view === 'stats' ? <>{error && <div className="error">{error}</div>}<StatsView stats={stats} /></> : <>
     <section className="intro">
@@ -208,13 +249,14 @@ function App() {
           <p>{apps.length ? 'Try another search or status filter.' : 'Add your first application to start tracking your search.'}</p>
           {!apps.length && <button className="primary" onClick={() => openEditor()}>＋ Add application</button>}</div>
         : <div className="tablewrap"><table><thead><tr><th>Company / role</th><th>Location</th><th>Applied</th><th>Status</th><th>Source</th><th>Resume</th><th>Actions</th></tr></thead>
-          <tbody>{visible.map(a => <tr key={a.id}>
+          <tbody>{visible.map(a => <RevealRow key={a.id}>
             <td><strong>{/^https?:\/\//i.test(a.link) ? <a href={a.link} target="_blank" rel="noreferrer">{a.company}</a> : a.company}</strong><small>{a.role}</small></td><td>{a.location || '—'}</td><td>{formatDate(a.date_applied)}</td>
             <td><span className={'badge s-' + a.status.toLowerCase()}>{a.status}</span></td><td>{a.source || '—'}</td><td>{a.resume_version || '—'}</td>
             <td><div className="actions"><button onClick={() => setHistory(a)}>History</button><button onClick={() => openEditor(a)}>Edit</button><button className="danger" onClick={() => remove(a)}>Delete</button></div></td>
-          </tr>)}</tbody></table></div>}
+          </RevealRow>)}</tbody></table></div>}
     </section>
     </>}
+    </div>
     {editor && <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) setEditor(null) }}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label="Application editor">
         <div className="dialoghead"><h2>{editor.id ? 'Edit application' : 'Add application'}</h2><button className="close" onClick={() => setEditor(null)} aria-label="Close">×</button></div>
