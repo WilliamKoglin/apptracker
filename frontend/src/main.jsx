@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import Resumes from './Resumes'
+import Analytics from './Analytics'
 import './style.css'
 
 const statuses = ['Applied', 'OA', 'Interview', 'Offer', 'Rejected', 'Withdrawn', 'Ghosted']
@@ -9,6 +11,32 @@ const today = () => {
 }
 const blank = () => ({ company: '', role: '', location: '', link: '', source: '', date_applied: today(), status: 'Applied', resume_version_id: '', notes: '' })
 const formatDate = value => new Date(value + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+const conversionPrompt = `Convert the attached internship spreadsheet into an import-ready .xlsx workbook for AppTracker.
+Use one worksheet with the first row containing these exact headers in order
+Company name, Role, Date applied, Status, Source, Link, Resume version.
+Include one application per row. Preserve the original information and URLs. Use Excel dates or YYYY-MM-DD. Allowed statuses are Applied, OA, Interview, Offer, Rejected, Withdrawn, and Ghosted. Map only clearly equivalent statuses. Leave optional Source, Link, and Resume version blank if missing. Do not invent missing information. Flag rows with missing required fields or unclear statuses for my review before exporting the final workbook. Return the .xlsx file.`
+const metricLabels = { response: 'Response', oa: 'OA', interview: 'Interview', offer: 'Offer' }
+
+function StatsView({ stats }) {
+  if (!stats) return <p className="muted">Loading statistics…</p>
+  return <section className="statsview">
+    <div className="intro"><div><div className="eyebrow">SEARCH WORKSPACE</div><h1>Statistics</h1>
+      <p>Rates use all applications as the denominator and count each application once per milestone.</p></div></div>
+    <div className="definition"><strong>What counts as a response?</strong>
+      <p>An OA, interview, offer, or rejection counts. Automatic confirmation emails, withdrawals, and Ghosted do not count on their own. Status history preserves earlier milestones.</p></div>
+    <h2>Overall · {stats.overall.total} applications</h2>
+    <div className="statcards">{Object.entries(metricLabels).map(([key, label]) => {
+      const metric = stats.overall.metrics[key]
+      return <div className="statcard" key={key}><span>{label} rate</span><strong>{(metric.rate * 100).toFixed(1)}%</strong><small>{metric.count} / {stats.overall.total} applications</small></div>
+    })}</div>
+    <section className="panel"><div className="panelhead"><h2>By resume version</h2></div>
+      <div className="tablewrap"><table><thead><tr><th>Resume version</th><th>Applications</th>{Object.values(metricLabels).map(label => <th key={label}>{label}</th>)}</tr></thead>
+        <tbody>{stats.by_version.map(group => <tr key={group.id ?? 'none'}><td><strong>{group.name}</strong></td><td>{group.total}</td>
+          {Object.keys(metricLabels).map(key => <td key={key}>{(group.metrics[key].rate * 100).toFixed(1)}% <small>{group.metrics[key].count} / {group.total}</small></td>)}</tr>)}</tbody></table></div>
+      {!stats.by_version.length && <p className="empty muted">No resume versions yet.</p>}
+    </section>
+  </section>
+}
 
 async function api(path, options = {}) {
   const response = await fetch('/api' + path, {
@@ -33,18 +61,23 @@ function App() {
   const [versionName, setVersionName] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
+  const [view, setView] = useState('home')
+  const [stats, setStats] = useState(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
   const fileInput = useRef(null)
 
   async function refresh() {
-    const [a, v] = await Promise.all([api('/applications'), api('/resume-versions')])
+    const [a, v, s] = await Promise.all([api('/applications'), api('/resume-versions'), api('/stats')])
     setApps(a)
     setVersions(v)
+    setStats(s)
   }
   useEffect(() => {
     refresh().catch(e => setError(e.message)).finally(() => setLoading(false))
   }, [])
   useEffect(() => {
-    const onKey = e => { if (e.key === 'Escape') { setEditor(null); setHistory(null); setError('') } }
+    const onKey = e => { if (e.key === 'Escape') { setEditor(null); setHistory(null); setImportOpen(false); setError('') } }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
@@ -83,7 +116,17 @@ function App() {
       setFilter('All')
       setQuery('')
       setNotice(`Imported ${result.imported} applications.`)
+      setImportOpen(false)
     } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(conversionPrompt)
+      setCopied(true)
+    } catch {
+      setCopied(false)
+      setError('Copy is unavailable. Select the prompt text and copy it manually.')
+    }
   }
   async function addVersion() {
     if (!versionName.trim()) return
@@ -109,18 +152,46 @@ function App() {
   return <main>
     <header className="top">
       <div className="brand"><span className="mark">IT</span><span>AppTracker</span></div>
+      <nav className="nav"><button className={view === 'home' ? 'active' : ''} onClick={() => setView('home')}>Home</button>
+        <button className={view === 'applications' ? 'active' : ''} onClick={() => setView('applications')}>Applications</button>
+        <button className={view === 'stats' ? 'active' : ''} onClick={() => setView('stats')}>Statistics</button>
+        <button className={view === 'resumes' ? 'active' : ''} onClick={() => setView('resumes')}>Resumes</button></nav>
       <span className="local"><i /> Local workspace</span>
     </header>
+    {view === 'home' ? <>
+      <div className="intro"><div><div className="eyebrow">SEARCH WORKSPACE</div><h1>Dashboard</h1>
+        <p>Track your application activity and progress.</p></div></div>
+      {error && <div className="error">{error}</div>}
+      {stats ? <Analytics stats={stats} /> : <p className="muted">Loading dashboard…</p>}
+    </> : view === 'resumes' ? <Resumes api={api} versions={versions} refresh={refresh} /> :
+      view === 'stats' ? <>{error && <div className="error">{error}</div>}<StatsView stats={stats} /></> : <>
     <section className="intro">
       <div><div className="eyebrow">SEARCH WORKSPACE</div><h1>Applications</h1>
         <p>Keep your internship search organized in one place.</p></div>
       <div className="toolbar">
-        <input ref={fileInput} type="file" accept=".xlsx" hidden onChange={importFile} />
-        <button disabled={busy} onClick={() => fileInput.current.click()}>Import Excel</button>
+        <button disabled={busy} onClick={() => { setImportOpen(true); setCopied(false); setError('') }}>Import Excel</button>
         <a className="button" href="/api/spreadsheet/export" download>Export Excel</a>
         <button className="primary" onClick={() => openEditor()}>＋ Add application</button>
       </div>
     </section>
+    {importOpen && <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) setImportOpen(false) }}>
+      <div className="dialog importdialog" role="dialog" aria-modal="true" aria-label="Import Excel">
+        <div className="dialoghead"><h2>Import Excel</h2><button className="close" onClick={() => setImportOpen(false)} aria-label="Close">×</button></div>
+        <p>Upload an .xlsx workbook up to 10 MB. Import adds rows to your tracker, including duplicates.</p>
+        <h3>Spreadsheet requirements</h3>
+        <ul><li>Use the first worksheet selected as active, with headers in row 1.</li>
+          <li>Required columns are Company name, Role, Date applied, and Status.</li>
+          <li>Optional columns are Source, Link, and Resume version.</li>
+          <li>Use Excel dates or YYYY-MM-DD. Status must be Applied, OA, Interview, Offer, Rejected, Withdrawn, or Ghosted.</li></ul>
+        <h3>Convert a spreadsheet with an LLM</h3>
+        <p>Copy this prompt and attach your spreadsheet to your preferred LLM. Review its output before importing.</p>
+        <textarea className="prompt" aria-label="Spreadsheet conversion prompt" readOnly value={conversionPrompt} rows="8" />
+        <div className="footer"><button onClick={copyPrompt}>{copied ? 'Copied' : 'Copy prompt'}</button>
+          <input ref={fileInput} type="file" accept=".xlsx" hidden onChange={importFile} />
+          <button className="primary" disabled={busy} onClick={() => fileInput.current.click()}>Choose workbook</button></div>
+        {error && <div className="error">{error}</div>}
+      </div>
+    </div>}
     {notice && <div className="notice" role="status">{notice} <button onClick={() => setNotice('')} aria-label="Dismiss">×</button></div>}
     <section className="overview" aria-label="Application counts">
       {['All', ...statuses].map(s => <button key={s} className={'metric ' + (filter === s ? 'selected' : '')} onClick={() => setFilter(s)}>
@@ -143,6 +214,7 @@ function App() {
             <td><div className="actions"><button onClick={() => setHistory(a)}>History</button><button onClick={() => openEditor(a)}>Edit</button><button className="danger" onClick={() => remove(a)}>Delete</button></div></td>
           </tr>)}</tbody></table></div>}
     </section>
+    </>}
     {editor && <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) setEditor(null) }}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label="Application editor">
         <div className="dialoghead"><h2>{editor.id ? 'Edit application' : 'Add application'}</h2><button className="close" onClick={() => setEditor(null)} aria-label="Close">×</button></div>
