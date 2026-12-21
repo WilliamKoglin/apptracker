@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.sqlite
+*.sqlite3
+*.db
+*.db-*
+*.sqlite3-*
+resumes/
+node_modules/
+dist/
+.DS_Store
+.pytest_cache/
