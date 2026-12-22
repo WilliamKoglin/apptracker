@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path
 import sqlite3
 import json
+import os
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
@@ -19,7 +20,8 @@ from backend.stats import RESPONSE_STATUSES, calculate_activity, calculate_stats
 from backend.latex import project_section
 
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = ROOT / "tracker.db"
+DATA_DIR = Path(os.environ.get("APPTRACKER_DATA_DIR", ROOT))
+DB_PATH = DATA_DIR / "tracker.db"
 @asynccontextmanager
 async def lifespan(app):
     initialize()
@@ -442,7 +444,7 @@ async def upload_resume(request: Request, name: str, filename: str):
         raise HTTPException(422, "File must be nonempty and at most 10 MB")
     if extension == ".pdf" and not content.startswith(b"%PDF-"):
         raise HTTPException(422, "The selected file is not a PDF")
-    directory = ROOT / "resumes"
+    directory = DATA_DIR / "resumes"
     directory.mkdir(exist_ok=True)
     path = directory / (uuid4().hex + extension)
     path.write_bytes(content)
@@ -462,7 +464,7 @@ def download_resume(version_id: int):
         if row["kind"] == "latex":
             return PlainTextResponse(row["latex"], media_type="application/x-tex",
                                      headers={"Content-Disposition": 'attachment; filename="resume.tex"'})
-        path = ROOT / "resumes" / row["file_path"]
+        path = DATA_DIR / "resumes" / row["file_path"]
         if not path.exists():
             raise HTTPException(404, "Saved file is missing")
         return FileResponse(path, filename=row["original_filename"])

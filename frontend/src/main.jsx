@@ -191,7 +191,7 @@ function App() {
 
   return <main>
     <header className="top">
-      <div className="brand"><span className="mark">IT</span><span>AppTracker</span></div>
+      <div className="brand"><span className="mark">AT</span><span>AppTracker</span></div>
       <nav className="nav"><button className={view === 'home' ? 'active' : ''} onClick={() => navigate('home')}>Home</button>
         <button className={view === 'applications' ? 'active' : ''} onClick={() => navigate('applications')}>Applications</button>
         <button className={view === 'stats' ? 'active' : ''} onClick={() => navigate('stats')}>Statistics</button>
