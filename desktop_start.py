@@ -1,5 +1,4 @@
 """Prepare the desktop dependencies and launch AppTracker."""
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,11 +6,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / ".venv"
-PYTHON = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+PYTHON = VENV / "bin/python"
 FRONTEND = ROOT / "frontend"
 
 
 def prepare(build=False):
+    if sys.platform != "darwin":
+        raise RuntimeError("AppTracker currently supports macOS only.")
     if not PYTHON.exists():
         subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
     requirements = ROOT / "desktop" / ("build-requirements.txt" if build else "requirements.txt")

@@ -1,4 +1,4 @@
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from io import BytesIO
@@ -43,11 +43,16 @@ class Status(str, Enum):
     ghosted = "Ghosted"
 
 
+@contextmanager
 def connect():
     connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
-    return connection
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 def initialize():
@@ -111,6 +116,28 @@ class ApplicationInput(BaseModel):
 
 class VersionInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
+
+
+class ResumeUpdate(VersionInput):
+    latex: str | None = None
+
+
+class BulkDeleteInput(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
+class ApplicationPatch(BaseModel):
+    company: str | None = Field(default=None, min_length=1, max_length=200)
+    role: str | None = Field(default=None, min_length=1, max_length=200)
+    location: str | None = None
+    link: str | None = None
+    source: str | None = None
+    date_applied: date | None = None
+    status: Status | None = None
+    resume_version_id: int | None = None
+    notes: str | None = None
+
+    model_config = {"extra": "forbid"}
 
 
 def change_status(db, application_id: int, status: Status, source: str):
@@ -207,6 +234,43 @@ def delete_application(application_id: int):
     with connect() as db:
         get_application(db, application_id)
         db.execute("DELETE FROM applications WHERE id = ?", (application_id,))
+
+
+@app.patch("/api/applications/{application_id}")
+def patch_application(application_id: int, data: ApplicationPatch):
+    changes = data.model_dump(exclude_unset=True)
+    if any(value is None and key != "resume_version_id" for key, value in changes.items()):
+        raise HTTPException(422, "Only the resume version can be cleared with null")
+    for key in ("company", "role"):
+        if key in changes:
+            changes[key] = changes[key].strip()
+            if not changes[key]:
+                raise HTTPException(422, "Company and role are required")
+    with connect() as db:
+        current = get_application(db, application_id)
+        if "resume_version_id" in changes:
+            check_version(db, changes["resume_version_id"])
+        status = changes.pop("status", None)
+        if "date_applied" in changes:
+            changes["date_applied"] = changes["date_applied"].isoformat()
+        if changes:
+            # Field names come from the declared ApplicationPatch model.
+            assignments = ", ".join(f"{key} = ?" for key in changes)
+            db.execute(f"UPDATE applications SET {assignments} WHERE id = ?", (*changes.values(), application_id))
+        if status is not None and current["status"] != status.value:
+            change_status(db, application_id, status, "manual")
+        return get_application(db, application_id)
+
+
+@app.post("/api/applications/bulk-delete")
+def delete_applications(data: BulkDeleteInput):
+    ids = list(dict.fromkeys(data.ids))
+    with connect() as db:
+        for application_id in ids:
+            if not db.execute("SELECT 1 FROM applications WHERE id = ?", (application_id,)).fetchone():
+                raise HTTPException(404, "An application was not found. Refresh the list and try again.")
+        db.executemany("DELETE FROM applications WHERE id = ?", ((application_id,) for application_id in ids))
+    return {"deleted": len(ids)}
 
 
 @app.get("/api/resume-versions")
@@ -427,6 +491,58 @@ def save_resume_version(name, kind, latex=None, file_path=None, original_filenam
                 "original_filename": original_filename}
 
 
+def remove_resume_file(filename):
+    if filename:
+        try:
+            (DATA_DIR / "resumes" / filename).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def update_resume_version(version_id, name, kind=None, latex=None, file_path=None, original_filename=None):
+    name = name.strip()
+    if not name or len(name) > 120:
+        raise HTTPException(422, "A version name of up to 120 characters is required")
+    if kind == "latex" and not latex.strip():
+        raise HTTPException(422, "LaTeX content is required")
+    old_file = None
+    with connect() as db:
+        row = db.execute("SELECT * FROM resume_versions WHERE id = ?", (version_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Resume version not found")
+        if db.execute("SELECT 1 FROM resume_versions WHERE name = ? AND id != ?", (name, version_id)).fetchone():
+            raise HTTPException(409, "A resume version already uses that name")
+        if kind:
+            old_file = row["file_path"]
+            db.execute("""UPDATE resume_versions SET name = ?, kind = ?, latex = ?, file_path = ?,
+                          original_filename = ?, created_at = ? WHERE id = ?""",
+                       (name, kind, latex, file_path, original_filename,
+                        datetime.now(timezone.utc).isoformat(), version_id))
+        else:
+            db.execute("UPDATE resume_versions SET name = ? WHERE id = ?", (name, version_id))
+        result = dict(db.execute("""SELECT id, name, kind, original_filename, created_at
+                                    FROM resume_versions WHERE id = ?""", (version_id,)).fetchone())
+    if old_file and old_file != file_path:
+        remove_resume_file(old_file)
+    return result
+
+
+@app.put("/api/resumes/{version_id}")
+def edit_resume(version_id: int, data: ResumeUpdate):
+    return update_resume_version(version_id, data.name, "latex" if data.latex is not None else None, latex=data.latex)
+
+
+@app.delete("/api/resumes/{version_id}", status_code=204)
+def delete_resume(version_id: int):
+    with connect() as db:
+        row = db.execute("SELECT file_path FROM resume_versions WHERE id = ?", (version_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Resume version not found")
+        db.execute("UPDATE applications SET resume_version_id = NULL WHERE resume_version_id = ?", (version_id,))
+        db.execute("DELETE FROM resume_versions WHERE id = ?", (version_id,))
+    remove_resume_file(row["file_path"])
+
+
 @app.post("/api/resumes", status_code=201)
 def save_latex_version(data: LatexVersion):
     if not data.latex.strip():
@@ -434,8 +550,7 @@ def save_latex_version(data: LatexVersion):
     return save_resume_version(data.name, "latex", latex=data.latex)
 
 
-@app.post("/api/resumes/upload", status_code=201)
-async def upload_resume(request: Request, name: str, filename: str):
+async def read_resume_upload(request: Request, filename: str):
     extension = Path(filename).suffix.lower()
     if extension not in {".pdf", ".tex"}:
         raise HTTPException(422, "Choose a PDF or .tex file")
@@ -444,12 +559,35 @@ async def upload_resume(request: Request, name: str, filename: str):
         raise HTTPException(422, "File must be nonempty and at most 10 MB")
     if extension == ".pdf" and not content.startswith(b"%PDF-"):
         raise HTTPException(422, "The selected file is not a PDF")
+    return content, extension
+
+
+def write_resume_file(content, extension):
     directory = DATA_DIR / "resumes"
     directory.mkdir(exist_ok=True)
     path = directory / (uuid4().hex + extension)
     path.write_bytes(content)
+    return path
+
+
+@app.post("/api/resumes/upload", status_code=201)
+async def upload_resume(request: Request, name: str, filename: str):
+    content, extension = await read_resume_upload(request, filename)
+    path = write_resume_file(content, extension)
     try:
         return save_resume_version(name, "file", file_path=path.name, original_filename=Path(filename).name)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
+@app.put("/api/resumes/{version_id}/upload")
+async def replace_resume_file(version_id: int, request: Request, name: str, filename: str):
+    content, extension = await read_resume_upload(request, filename)
+    path = write_resume_file(content, extension)
+    try:
+        return update_resume_version(version_id, name, "file", file_path=path.name,
+                                     original_filename=Path(filename).name)
     except Exception:
         path.unlink(missing_ok=True)
         raise

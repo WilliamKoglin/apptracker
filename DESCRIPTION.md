@@ -6,11 +6,15 @@ The app uses React and Vite for its interface, FastAPI for its backend, SQLite f
 
 ## Tracker
 
-Add an application, pick or name a resume version, and save. Use the status cards to filter the list. Edit an application to change its status, or open History to view dated changes and their source. Deleting an application also deletes its history.
+Add an application, pick or name a resume version, and save. Use the status cards to filter the list. Click a field to edit it directly. Text and date changes save when you press Enter or leave the field. Press Escape to cancel. Status and resume dropdowns save on selection. Open Details to edit the link and notes, and History to view dated changes and their source.
+
+Use the row checkboxes to select applications. The header checkbox selects the currently shown rows, and Select all applications includes rows hidden by filters. Delete selected asks for confirmation and removes the selected applications and their histories.
 
 ## Resumes
 
-Open **Resumes** to save a named LaTeX version or drop a PDF or .tex file. Download saved versions from the versions list. An existing name-only version can receive content once. Saved content is immutable.
+Open **Resumes** to save a named LaTeX version or drop a PDF or .tex file. Download saved versions from the versions list. Use Edit to rename a version or replace its content with pasted LaTeX, a PDF, or a .tex file. Associated applications retain the version and show its updated name.
+
+Delete removes the saved version and clears its selection on associated applications. The applications and their status histories remain.
 
 Use **Project library** to enter project names, dates, tech stacks, and bullet points. Leave the end blank for Present. Bullets are escaped as plain text by default. Enable **Bullets contain LaTeX formatting** to preserve your own LaTeX commands.
 

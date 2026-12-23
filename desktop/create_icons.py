@@ -1,4 +1,4 @@
-"""Regenerate macOS and Windows icons from assets/icon.png on macOS."""
+"""Regenerate the macOS icon from assets/icon.png."""
 from pathlib import Path
 import struct
 import subprocess
@@ -102,7 +102,7 @@ def main():
         root = Path(temporary)
         rounded = round_icon(root)
         images = {}
-        for size in (16, 32, 48, 64, 128, 256, 512, 1024):
+        for size in (16, 32, 64, 128, 256, 512, 1024):
             image = root / f"{size}.png"
             if size == 1024:
                 image.write_bytes(rounded.read_bytes())
@@ -118,19 +118,6 @@ def main():
             chunks.append(code + struct.pack(">I", len(data) + 8) + data)
         payload = b"".join(chunks)
         (ASSETS / "icon.icns").write_bytes(b"icns" + struct.pack(">I", len(payload) + 8) + payload)
-
-        sizes = (16, 32, 48, 64, 128, 256)
-        offset = 6 + 16 * len(sizes)
-        entries = []
-        for size in sizes:
-            data = images[size]
-            entries.append(struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0,
-                                       1, 32, len(data), offset))
-            offset += len(data)
-        (ASSETS / "icon.ico").write_bytes(
-            struct.pack("<HHH", 0, 1, len(sizes)) + b"".join(entries)
-            + b"".join(images[size] for size in sizes)
-        )
 
 
 if __name__ == "__main__":

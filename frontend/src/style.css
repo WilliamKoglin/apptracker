@@ -279,3 +279,23 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .swatch-option:focus-visible,.swatch-option[aria-pressed="true"]:focus-visible{outline:2px solid var(--accent-text);outline-offset:1px}
 .swatch-chip{display:grid;place-items:center}
 .swatch-option svg{width:11px;height:11px}
+
+.selectionbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 22px;border-bottom:1px solid var(--border)}
+.selectionbar .muted{margin-right:4px}
+.selectionbar button{font-size:13px;padding:6px 10px}
+.rowcheck{width:17px;height:17px;padding:0;accent-color:var(--accent);cursor:pointer;vertical-align:middle}
+.cell-company{display:grid;gap:2px}
+.cell-company small{margin:0}
+.cell-value{display:block;min-width:32px;max-width:240px;text-align:left;white-space:normal;overflow-wrap:anywhere;background:transparent;border:1px solid transparent;padding:4px 6px;font-weight:inherit;border-radius:5px}
+.cell-value:hover,.cell-value:focus-visible{background:var(--hover);border-color:var(--border)}
+.cell-company>button{font-weight:700}
+.cell-input{width:150px;min-width:100px;padding:5px 7px;font-size:14px}
+textarea.cell-input{width:100%;resize:vertical}
+.cell-select{width:auto;max-width:170px;padding:5px 7px;font-size:13px;cursor:pointer}
+.inline-detail-fields{display:grid;gap:7px}
+.inline-details td{padding:12px 22px;background:var(--surface)}
+.inline-detail-fields{grid-template-columns:minmax(160px,1fr) minmax(200px,2fr);gap:14px}
+.inline-detail-fields>div{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.inline-detail-fields textarea{resize:vertical}
+button:disabled,input:disabled{cursor:default;opacity:.55}
+@media(max-width:550px){.inline-detail-fields{grid-template-columns:1fr}}

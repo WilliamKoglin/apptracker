@@ -8,14 +8,12 @@ import time
 
 
 def user_data_directory():
-    if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "AppTracker"
-    if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/AppTracker"
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "AppTracker"
+    return Path.home() / "Library/Application Support/AppTracker"
 
 
 def main():
+    if sys.platform != "darwin":
+        raise RuntimeError("AppTracker currently supports macOS only.")
     import uvicorn
     import webview
     from fastapi.staticfiles import StaticFiles
@@ -64,7 +62,7 @@ def main():
                     if response.status != 200:
                         raise RuntimeError("Desktop API did not respond.")
                 return
-            if sys.platform == "darwin" and not getattr(sys, "frozen", False):
+            if not getattr(sys, "frozen", False):
                 from AppKit import NSApplication, NSImage
 
                 image = NSImage.alloc().initWithContentsOfFile_(str(resources / "desktop/assets/icon-rounded.png"))
