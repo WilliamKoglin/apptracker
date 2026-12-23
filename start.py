@@ -1,5 +1,4 @@
 """Set up dependencies if needed and start the local development servers."""
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,11 +6,13 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 VENV = ROOT / ".venv"
-PYTHON = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+PYTHON = VENV / "bin/python"
 FRONTEND = ROOT / "frontend"
 
 
 def main():
+    if sys.platform != "darwin":
+        raise RuntimeError("AppTracker currently supports macOS only.")
     if not PYTHON.exists():
         subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
     marker = VENV / ".tracker-installed"

@@ -3,6 +3,66 @@ import { animateNavigation } from './motion'
 
 const emptyProject = () => ({ name: '', start: '', end: '', techstack: '', bullets: [], latex_bullets: false })
 
+function ResumeEditor({ version, api, onClose, onSaved }) {
+  const [name, setName] = useState(version.name)
+  const [mode, setMode] = useState('keep')
+  const [latex, setLatex] = useState('')
+  const [file, setFile] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (version.kind !== 'latex' && !version.original_filename?.toLowerCase().endsWith('.tex')) return
+    let active = true
+    fetch('/api/resumes/' + version.id + '/content')
+      .then(response => { if (!response.ok) throw new Error('Could not load existing LaTeX.'); return response.text() })
+      .then(content => { if (active) setLatex(previous => previous || content) })
+      .catch(e => { if (active) setError(e.message) })
+    return () => { active = false }
+  }, [version.id, version.kind, version.original_filename])
+
+  async function save(e) {
+    e.preventDefault()
+    setError('')
+    setBusy(true)
+    try {
+      if (mode === 'file') {
+        if (!file || !/\.(pdf|tex)$/i.test(file.name)) throw new Error('Choose a PDF or .tex file.')
+        const params = new URLSearchParams({ name, filename: file.name })
+        const response = await fetch('/api/resumes/' + version.id + '/upload?' + params, { method: 'PUT', body: file })
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.detail || 'Replacement failed.')
+      } else {
+        await api('/resumes/' + version.id, {
+          method: 'PUT', body: JSON.stringify({ name, ...(mode === 'latex' ? { latex } : {}) }),
+        })
+      }
+      await onSaved()
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+
+  return <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <div className="dialog" role="dialog" aria-modal="true" aria-label="Edit resume version">
+      <div className="dialoghead"><h2>Edit resume version</h2><button className="close" disabled={busy} onClick={onClose} aria-label="Close">×</button></div>
+      <form className="stack" onSubmit={save}>
+        <label>Version name<input autoFocus required maxLength="120" value={name} onChange={e => setName(e.target.value)} /></label>
+        <label>Resume content<select value={mode} onChange={e => setMode(e.target.value)}>
+          <option value="keep">Keep current content</option>
+          <option value="latex">Replace with LaTeX</option>
+          <option value="file">Replace with PDF or .tex file</option>
+        </select></label>
+        {mode === 'latex' && <label>LaTeX<textarea className="code" rows="8" required value={latex} onChange={e => setLatex(e.target.value)} /></label>}
+        {mode === 'file' && <label>Replacement file<input type="file" accept=".pdf,.tex" required onChange={e => setFile(e.target.files[0] || null)} />
+          <span className="muted">Maximum 10 MB</span></label>}
+        <p className="muted">The updated name and content apply to all applications using this version.</p>
+        {error && <div className="error" role="alert">{error}</div>}
+        <div className="footer"><button type="button" disabled={busy} onClick={onClose}>Cancel</button>
+          <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button></div>
+      </form>
+    </div>
+  </div>
+}
+
 export default function Resumes({ api, versions, refresh }) {
   const [tab, setTab] = useState('versions')
   const [direction, setDirection] = useState(null)
@@ -16,6 +76,8 @@ export default function Resumes({ api, versions, refresh }) {
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
+  const [resumeEdit, setResumeEdit] = useState(null)
+  const [resumeDelete, setResumeDelete] = useState(null)
 
   async function loadProjects() { setProjects(await api('/projects')) }
   useEffect(() => { loadProjects().catch(e => setError(e.message)) }, [])
@@ -108,6 +170,22 @@ export default function Resumes({ api, versions, refresh }) {
     if (next && !/\.(pdf|tex)$/i.test(next.name)) { setError('Choose a PDF or .tex file.'); return }
     setFile(next || null)
   }
+  async function resumeSaved() {
+    setResumeEdit(null)
+    clearMessages()
+    setMessage('Resume version updated.')
+    try { await refresh() } catch (e) { setError('Saved, but the list could not refresh. ' + e.message) }
+  }
+  async function deleteResume() {
+    clearMessages()
+    setBusy(true)
+    try {
+      await api('/resumes/' + resumeDelete.id, { method: 'DELETE' })
+      setResumeDelete(null)
+      setMessage('Resume version deleted. Associated applications were kept.')
+      try { await refresh() } catch (e) { setError('Deleted, but the list could not refresh. ' + e.message) }
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
 
   return <section className="resumes">
     <div className="intro"><div><div className="eyebrow">SEARCH WORKSPACE</div><h1>Resumes</h1>
@@ -131,10 +209,12 @@ export default function Resumes({ api, versions, refresh }) {
         </form>
       </section>
       <section className="panel versionlist"><div className="panelhead"><h2>Saved versions</h2></div>
-        {versions.length ? <div className="tablewrap"><table><thead><tr><th>Version</th><th>Format</th><th>Saved</th><th>File</th></tr></thead>
+        {versions.length ? <div className="tablewrap"><table><thead><tr><th>Version</th><th>Format</th><th>Saved</th><th>File</th><th>Actions</th></tr></thead>
           <tbody>{versions.map(v => <tr key={v.id}><td><strong>{v.name}</strong></td><td>{v.kind === 'latex' ? 'LaTeX' : v.kind === 'file' ? v.original_filename : 'Name only'}</td>
             <td>{v.created_at ? new Date(v.created_at).toLocaleDateString() : '—'}</td>
-            <td>{v.kind ? <a className="button" href={'/api/resumes/' + v.id + '/content'} download>Download</a> : '—'}</td></tr>)}</tbody></table></div>
+            <td>{v.kind ? <a className="button" href={'/api/resumes/' + v.id + '/content'} download>Download</a> : '—'}</td>
+            <td><div className="actions"><button onClick={() => { clearMessages(); setResumeEdit(v) }}>Edit</button>
+              <button className="danger" onClick={() => { clearMessages(); setResumeDelete(v) }}>Delete</button></div></td></tr>)}</tbody></table></div>
           : <p className="padded muted">No versions yet.</p>}
       </section>
     </>}
@@ -178,5 +258,15 @@ export default function Resumes({ api, versions, refresh }) {
       </>}
     </section>}
     </div>
+    {resumeEdit && <ResumeEditor key={resumeEdit.id} version={resumeEdit} api={api} onClose={() => setResumeEdit(null)} onSaved={resumeSaved} />}
+    {resumeDelete && <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget && !busy) setResumeDelete(null) }}>
+      <div className="dialog" role="alertdialog" aria-modal="true" aria-label="Delete resume version">
+        <div className="dialoghead"><h2>Delete {resumeDelete.name}?</h2></div>
+        <p>Applications using this version will be kept, with their resume selection cleared. The saved content will be deleted.</p>
+        {error && <div className="error" role="alert">{error}</div>}
+        <div className="footer"><button disabled={busy} onClick={() => setResumeDelete(null)}>Cancel</button>
+          <button className="primary" disabled={busy} onClick={deleteResume}>{busy ? 'Deleting…' : 'Delete'}</button></div>
+      </div>
+    </div>}
   </section>
 }
